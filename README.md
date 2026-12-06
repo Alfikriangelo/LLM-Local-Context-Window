@@ -8,7 +8,7 @@ Analytics usage OpenCode + memori koding per project, berjalan lokal di PostgreS
 - Retrieval dengan ranking dan token budget.
 - Dashboard Next.js untuk analytics usage dan memori koding per project (`/memories`).
 
-Repository: [`Alfikriangelo/Local-LLM-Context-Window`](https://github.com/Alfikriangelo/Local-LLM-Context-Window)
+Repository: [`Alfikriangelo/LLM-Local-Context-Window`](https://github.com/Alfikriangelo/LLM-Local-Context-Window)
 
 Dokumentasi lengkap: [`PROJECT.md`](PROJECT.md)
 
