@@ -5,7 +5,9 @@ OpenCode usage analytics + per-project coding memory, running locally on Postgre
 - Archive sessions, usage events, and conversations.
 - Deterministic memory candidate extraction for all sessions (`--all`).
 - Curated memory promotion with evidence, dedupe, `--supersedes` (versioning), and secret redaction.
-- Retrieval with ranking and a token budget.
+- Near-duplicate memory detection and superseding (`memory:dedupe`, quality-based, project-isolated).
+- Retrieval with quality-aware ranking and a token budget.
+- Migration runner (`migrate`) and CI (unit, integration on Postgres 16, dashboard lint/build).
 - Next.js dashboard for usage analytics and per-project coding memory (`/memories`).
 
 Repository: [`Alfikriangelo/LLM-Local-Context-Window`](https://github.com/Alfikriangelo/LLM-Local-Context-Window)
@@ -28,6 +30,11 @@ npm run memory:candidates -- --all --only-missing --quiet
 npm run memory:search -- --query "authentication error" --project auto
 npm run memory:benchmark -- --project <project-id>
 npm run memory:redact-secrets
+
+# Maintenance
+npm run migrate
+npm run memory:dedupe -- --threshold 0.9   # dry-run
+npm run memory:dedupe -- --apply            # apply
 
 # Dashboard (separate)
 cd dashboard

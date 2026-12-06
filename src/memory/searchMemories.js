@@ -1,5 +1,10 @@
 import { pathToFileURL } from "node:url";
 import { pool } from "../database/pool.js";
+import {
+  DEFAULT_MIN_QUALITY,
+  buildMemoryProfile,
+  qualityScore,
+} from "./quality.js";
 
 const DEFAULT_LIMIT = 8;
 const DEFAULT_TOKEN_BUDGET = 1200;
@@ -52,6 +57,7 @@ function printUsage() {
       "  --limit <n>               Max memories (default 8)",
       "  --token-budget <n>        Approx token budget (default 1200)",
       "  --min-confidence <0-1>    Minimum confidence (default 0.5)",
+      "  --min-quality <0-1>       Minimum quality score (default 0.25)",
       "  --json                    Output JSON instead of markdown",
       "  --stdin                   Read query text from stdin",
       "  --list-projects           List known projects and exit",
@@ -101,33 +107,43 @@ export function combineScore({
   ftsRank = 0,
   importance = 3,
   confidence = 0.5,
+  quality = 0,
   validFrom,
   now = Date.now(),
 }) {
   const fts = Math.min(1, Math.max(0, Number(ftsRank) * 4));
   const importanceScore = Math.min(1, Math.max(0, Number(importance) / 5));
   const confidenceScore = Math.min(1, Math.max(0, Number(confidence)));
+  const qualityScoreValue = Math.min(1, Math.max(0, Number(quality)));
   const recency = recencyScore(validFrom, now);
 
   return (
-    0.55 * fts +
+    0.5 * fts +
     0.2 * importanceScore +
     0.15 * confidenceScore +
-    0.1 * recency
+    0.05 * recency +
+    0.1 * qualityScoreValue
   );
 }
 
 export function recentScore({
   importance = 3,
   confidence = 0.5,
+  quality = 0,
   validFrom,
   now = Date.now(),
 }) {
   const importanceScore = Math.min(1, Math.max(0, Number(importance) / 5));
   const confidenceScore = Math.min(1, Math.max(0, Number(confidence)));
+  const qualityScoreValue = Math.min(1, Math.max(0, Number(quality)));
   const recency = recencyScore(validFrom, now);
 
-  return 0.45 * importanceScore + 0.3 * confidenceScore + 0.25 * recency;
+  return (
+    0.4 * importanceScore +
+    0.25 * confidenceScore +
+    0.15 * recency +
+    0.2 * qualityScoreValue
+  );
 }
 
 export function buildBundle(memories, tokenBudget = DEFAULT_TOKEN_BUDGET) {
@@ -213,12 +229,13 @@ async function resolveProject(value) {
 
   if (exact.rowCount) return exact.rows[0];
 
+  const normalized = String(value).replace(/\\/g, "/");
   const matches = await pool.query(
     `SELECT id, directory
      FROM projects
-     WHERE directory ILIKE $1
+     WHERE replace(directory, '\\', '/') ILIKE $1
      ORDER BY directory`,
-    [`%${value}%`]
+    [`%${normalized}%`]
   );
 
   if (!matches.rowCount) {
@@ -241,6 +258,7 @@ export async function searchMemories({
   projectId,
   categories,
   minConfidence,
+  minQuality = DEFAULT_MIN_QUALITY,
   limit,
 }) {
   const params = [
@@ -263,6 +281,7 @@ export async function searchMemories({
        m.content,
        m.confidence,
        m.importance,
+       m.metadata,
        m.valid_from,
        m.updated_at,
        ts_rank_cd(
@@ -306,6 +325,7 @@ export async function searchMemories({
            m.content,
            m.confidence,
            m.importance,
+           m.metadata,
            m.valid_from,
            m.updated_at,
            0::real AS fts_rank,
@@ -348,26 +368,38 @@ export async function searchMemories({
   }
 
   return [...merged.values()]
-    .map((row) => ({
-      ...row,
-      ftsRank: Number(row.fts_rank),
-      confidence: Number(row.confidence),
-      sourceCount: Number(row.source_count),
-      score: query
-        ? combineScore({
-            ftsRank: Number(row.fts_rank),
-            importance: row.importance,
-            confidence: Number(row.confidence),
-            validFrom: row.valid_from,
-            now,
-          })
-        : recentScore({
-            importance: row.importance,
-            confidence: Number(row.confidence),
-            validFrom: row.valid_from,
-            now,
-          }),
-    }))
+    .map((row) => {
+      const profile = buildMemoryProfile({
+        ...row,
+        sourceCount: Number(row.source_count),
+      });
+      const quality = qualityScore(profile);
+
+      return {
+        ...row,
+        ftsRank: Number(row.fts_rank),
+        confidence: Number(row.confidence),
+        sourceCount: Number(row.source_count),
+        quality,
+        score: query
+          ? combineScore({
+              ftsRank: Number(row.fts_rank),
+              importance: row.importance,
+              confidence: Number(row.confidence),
+              quality,
+              validFrom: row.valid_from,
+              now,
+            })
+          : recentScore({
+              importance: row.importance,
+              confidence: Number(row.confidence),
+              quality,
+              validFrom: row.valid_from,
+              now,
+            }),
+      };
+    })
+    .filter((row) => row.quality >= minQuality)
     .sort((left, right) => right.score - left.score)
     .slice(0, limit);
 }
@@ -391,7 +423,9 @@ function formatMarkdown({ query, project, bundle }) {
       `### ${index + 1}. ${item.title}`,
       `_${item.category} · confidence ${item.confidence.toFixed(2)} · importance ${
         item.importance
-      } · score ${item.score.toFixed(3)} · sources ${item.sourceCount}${
+      } · quality ${item.quality.toFixed(2)} · score ${item.score.toFixed(
+        3
+      )} · sources ${item.sourceCount}${
         item.truncated ? " · truncated" : ""
       }_`,
       "",
@@ -447,12 +481,17 @@ async function main() {
     1,
     Math.max(0, toNumber(args["min-confidence"], DEFAULT_MIN_CONFIDENCE))
   );
+  const minQuality = Math.min(
+    1,
+    Math.max(0, toNumber(args["min-quality"], DEFAULT_MIN_QUALITY))
+  );
 
   const memories = await searchMemories({
     query,
     projectId: project?.id ?? null,
     categories,
     minConfidence,
+    minQuality,
     limit,
   });
 

@@ -106,8 +106,9 @@ Architecture summary:
 
 - Usage and conversation data are archived per project.
 - Memory candidates are extracted deterministically from selected sessions or all sessions.
-- Memories are promoted with evidence, `content_hash` dedupe, and verification status.
-- Retrieval uses FTS + importance + confidence + recency ranking.
+- Memories are promoted with evidence, `content_hash` dedupe, verification status, and quality score.
+- Near-duplicate memories are detected and superseded deterministically (`memory:dedupe`, threshold `0.9`, project-isolated).
+- Retrieval uses FTS + importance + confidence + recency + quality ranking; `--min-quality` filters low-quality results.
 - `schema_migrations`: `001`–`007`.
 
 ### Dashboard
@@ -190,6 +191,46 @@ Behavior:
 - Evidence that cannot be found in the archive is skipped.
 - Candidates with secret patterns are rejected.
 - `user` → `source_role=origin`; assistant/tool → `supporting`.
+
+### Memory deduplication
+
+Dry-run (default):
+
+```powershell
+npm run memory:dedupe -- --threshold 0.9
+```
+
+Apply:
+
+```powershell
+npm run memory:dedupe -- --apply
+```
+
+Key options:
+
+- `--project <id|directory>` — only one project
+- `--threshold <0-1>` — similarity threshold (default 0.9)
+- `--limit <n>` — max duplicate groups to process
+- `--apply` — write changes (default: dry-run)
+- `--json` — print the plan as JSON
+- `--quiet` — summary only
+
+Behavior:
+
+- Groups near-duplicate active memories within the same project using deterministic token similarity (content + title + category).
+- Never merges across projects.
+- The highest-quality memory in each group becomes canonical; duplicates become `superseded` (never deleted).
+- Source links move from duplicates to canonical (`source_role='origin'` preferred).
+- Dedupe never deletes memory rows; it only changes status to `superseded` and records `merged_into`/`superseded_by` in metadata.
+- Writes a plan to `logs/memory-dedupe/` on `--apply` (git-ignored).
+
+### Migration
+
+```powershell
+npm run migrate
+```
+
+Runs all SQL migration files in `migrations/` in order. Used by CI and locally before integration tests. `schema_migrations` records applied versions; the next migration must start at `008`.
 
 ### Retrieval
 
@@ -291,17 +332,19 @@ npm test
 For a query:
 
 ```text
-score = 0.55 * fts + 0.20 * (importance / 5) + 0.15 * confidence + 0.10 * recency
+score = 0.50 * fts + 0.20 * (importance / 5) + 0.15 * confidence + 0.05 * recency + 0.10 * quality
 ```
 
 Without a query (recent mode):
 
 ```text
-score = 0.45 * (importance / 5) + 0.30 * confidence + 0.25 * recency
+score = 0.40 * (importance / 5) + 0.25 * confidence + 0.15 * recency + 0.20 * quality
 ```
 
 - `fts` = normalized `ts_rank_cd` (×4, capped at 1).
 - `recency` = `exp(-age_days / 90)`.
+- `quality` = deterministic quality score (`0`–`1`) computed in JS from verification, content length, importance, confidence, source count, and generic-text penalty.
+- `--min-quality <0-1>` filters out low-quality memories (default `0.25`).
 - FTS uses `plainto_tsquery('simple', ...)`.
 - ILIKE fallback runs for paths/hyphens that the FTS tokenizer does not split.
 
@@ -357,11 +400,11 @@ Summary:
 - [x] Audit + redact env-pattern secrets.
 - [x] Audit OpenCode plugin v2.1.4 (read-only CLI chosen, plugin not installed).
 - [x] Dashboard fixes (lint, build, error handling).
-- [ ] Review/merge near-duplicate memories (dedupe is still `content_hash`).
+- [x] Review/merge near-duplicate memories (`memory:dedupe`, quality-based canonical selection, project-isolated).
 - [ ] Promote `general` / implementation candidates without edits (optional, needs a quality filter).
 - [ ] Automatic per-task retrieval in OpenCode (local plugin/tool).
 - [ ] Evaluate retrieval precision with more labeled queries.
-- [ ] Integration tests for extractor/promoter + dashboard API.
+- [x] Integration tests for extractor/promoter + dashboard API (transactional DB tests with rollback).
 - [ ] Candidate review/promote UI and benchmark panel in the dashboard.
 
 ---
@@ -426,3 +469,12 @@ The integration document (`docs/OPENCODE-INTEGRATION.md`) must also be updated i
 - Added memory APIs to the dashboard.
 - Added a "Memory" link to the Overview page header.
 - Dashboard build and lint succeeded.
+
+### 2026-12-06
+
+- Stage 1: Added `tests/quality.test.js`, `tests/integration/memoryPipeline.test.js` (DB transaction + rollback), `scripts/migrate.js` + `npm run migrate`, and `.github/workflows/ci.yml` (unit / integration on Postgres 16 / dashboard lint+build). Added npm scripts `test:unit`, `test:integration`, `migrate`. All 23 tests pass.
+- Stage 2: Added `src/memory/quality.js` (deterministic token similarity, near-duplicate detection, quality scoring, canonical selection), `src/memory/dedupeMemories.js` + `npm run memory:dedupe` (dry-run/apply, source migration, plan to `logs/memory-dedupe/`). Extended `promoteCandidates.js` with `--min-quality`, `--dedupe-mode`, `--dedupe-threshold`, quality filtering, near-dup merge/skip, and exported test hooks. Extended `searchMemories.js` with quality-aware ranking (`0.50*fts + 0.20*importance + 0.15*confidence + 0.05*recency + 0.10*quality`; recent mode `0.40*importance + 0.25*confidence + 0.15*recency + 0.20*quality`), `--min-quality`, and `quality` field in markdown/JSON output.
+- Fixed project path resolution for Windows backslashes in `resolveProject` (search and benchmark).
+- Ran dedupe `--apply`: 28 groups / 35 memories superseded / 59 sources moved; active count decreased by the number of superseded rows; no orphan sources. Re-ran benchmark: same hit quality, slightly lower latency.
+- Ran `npm run memory:redact-secrets`: 0 changes (already clean).
+- Dashboard lint and build both pass locally.

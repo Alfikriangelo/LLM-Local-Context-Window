@@ -8,6 +8,9 @@
   },
   "scripts": {
     "test": "node --test",
+    "test:unit": "node --test tests/memorySearch.test.js tests/redact.test.js tests/quality.test.js",
+    "test:integration": "node --test tests/integration",
+    "migrate": "node scripts/migrate.js",
     "start": "node src/index.js",
     "test:opencode": "node src/testOpenCodeApi.js",
     "sync": "node src/sync.js",
@@ -17,6 +20,7 @@
     "memory:promote": "node src/memory/promoteCandidates.js",
     "memory:search": "node src/memory/searchMemories.js",
     "memory:benchmark": "node src/memory/benchmarkRetrieval.js",
+    "memory:dedupe": "node src/memory/dedupeMemories.js",
     "memory:redact-secrets": "node src/memory/redactSecrets.js"
   },
   "keywords": [],

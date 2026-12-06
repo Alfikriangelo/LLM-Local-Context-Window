@@ -7,9 +7,15 @@ Goal: an OpenCode agent can call project memory before starting to code, without
 `memory:search` is a read-only CLI:
 
 1. Finds `project_memories` belonging to one project.
-2. Ranks results by FTS + importance + confidence + recency.
-3. Truncates results according to the token budget.
-4. Outputs markdown (default) or JSON (`--json`).
+2. Ranks results by FTS + importance + confidence + recency + quality:
+
+   - Query mode: `0.50*fts + 0.20*importance + 0.15*confidence + 0.05*recency + 0.10*quality`
+   - Recent mode: `0.40*importance + 0.25*confidence + 0.15*recency + 0.20*quality`
+
+   `quality` is a deterministic score (`0`–`1`) computed in JS from verification, content length, importance, confidence, source count, and a generic-text penalty.
+3. Filters out memories below `--min-quality` (default `0.25`).
+4. Truncates results according to the token budget.
+5. Outputs markdown (default) or JSON (`--json`).
 
 There are no write operations to the database during retrieval.
 
@@ -39,7 +45,7 @@ Query: `authentication error`
 Project: `<project-directory>`
 
 ### 1. <memory title>
-_issue · confidence 0.65 · importance 4 · score 0.000 · sources N_
+_issue · confidence 0.65 · importance 4 · quality 0.72 · score 0.000 · sources N_
 
 <relevant memory summary>
 ```
@@ -77,6 +83,7 @@ Output shape:
       "content": "<content>",
       "confidence": 0.65,
       "importance": 4,
+      "quality": 0.72,
       "sourceCount": 0,
       "score": 0.0,
       "matchType": "fts",
@@ -90,7 +97,7 @@ Output shape:
 Fields that are safe for tools to use:
 
 - `items[].title`, `items[].content`
-- `items[].category`, `items[].confidence`, `items[].importance`
+- `items[].category`, `items[].confidence`, `items[].importance`, `items[].quality`
 - `items[].sourceCount`
 - `totalTokens`
 
@@ -146,3 +153,8 @@ This is an optional change made by the project owner. This system does not modif
 
 - Sanitized examples: paths, project IDs, session IDs, queries, and output use placeholders.
 - Translated the document to English.
+
+- Added quality-aware ranking: query mode `0.50*fts + 0.20*importance + 0.15*confidence + 0.05*recency + 0.10*quality`, recent mode `0.40*importance + 0.25*confidence + 0.15*recency + 0.20*quality`.
+- Added `--min-quality <0-1>` filter (default `0.25`).
+- Added `quality` field to markdown and JSON output; `quality` is safe for tools to use.
+- Documented `memory:dedupe` (near-duplicate detection, quality-based canonical selection, project-isolated) in PROJECT.md.

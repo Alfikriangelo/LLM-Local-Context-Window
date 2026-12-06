@@ -41,13 +41,18 @@ function parseArgs(argv) {
 }
 
 async function resolveProject(value) {
+  // Windows paths contain backslashes; normalize them so the pattern stays literal.
+  const normalized = String(value).replace(/\\/g, "/");
   const result = await pool.query(
     `SELECT id, directory
      FROM projects
      WHERE id = $1
-        OR directory ILIKE $2
-     ORDER BY (id = $1) DESC, directory`,
-    [value, `%${value}%`]
+        OR replace(directory, '\\', '/') ILIKE $2
+     ORDER BY
+       (id = $1) DESC,
+       (lower(replace(directory, '\\', '/')) = lower($3)) DESC,
+       directory`,
+    [value, `%${normalized}%`, normalized]
   );
 
   if (!result.rowCount) {

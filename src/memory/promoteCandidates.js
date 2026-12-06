@@ -1,6 +1,15 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { pool } from "../database/pool.js";
+import {
+  DEFAULT_MIN_QUALITY,
+  DEFAULT_SIMILARITY_THRESHOLD,
+  buildMemoryProfile,
+  isNearDuplicate,
+  memorySimilarity,
+  qualityScore,
+} from "./quality.js";
 import { containsSecret } from "./redact.js";
 
 const ALLOWED_CATEGORIES = new Set([
@@ -51,6 +60,9 @@ function printUsage() {
       "  --ids <id,id>            Only promote these candidate IDs",
       "  --category <a,b>         Only these categories",
       "  --min-confidence <0-1>   Minimum confidence (default 0.55)",
+      "  --min-quality <0-1>      Minimum quality score (default 0.25)",
+      "  --dedupe-mode <mode>     Near-duplicate handling: off, skip, merge (default: merge)",
+      "  --dedupe-threshold <0-1> Near-duplicate similarity threshold (default 0.9)",
       "  --limit <n>              Max candidates per file",
       "  --apply                  Write to database (default: dry-run)",
       "  --test-rollback          Apply then roll back (SQL validation)",
@@ -76,6 +88,20 @@ function cleanText(value, maxLength = 4000) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength);
+}
+
+function candidateProfile(candidate) {
+  return buildMemoryProfile({
+    title: cleanText(candidate?.title, 300),
+    content: cleanText(candidate?.content, 4000),
+    category: candidate?.category,
+    confidence: Number(candidate?.confidence),
+    importance: Number(candidate?.importance),
+    verification: candidate?.verification,
+    sourceCount: Array.isArray(candidate?.evidence)
+      ? candidate.evidence.length
+      : 0,
+  });
 }
 
 async function collectFiles(target) {
@@ -139,6 +165,10 @@ function validateCandidate(candidate, options) {
     reasons.push("unverified_skipped");
   }
 
+  if (qualityScore(candidateProfile(candidate)) < options.minQuality) {
+    reasons.push("low_quality");
+  }
+
   if (
     containsSecret(candidate?.title) ||
     containsSecret(candidate?.content) ||
@@ -188,12 +218,164 @@ function buildSourceRole(evidence) {
   return evidence?.role === "user" ? "origin" : "supporting";
 }
 
+async function loadActiveMemories(client, projectId) {
+  const result = await client.query(
+    `SELECT
+       m.id,
+       m.project_id,
+       m.category,
+       m.title,
+       m.content,
+       m.confidence,
+       m.importance,
+       m.metadata,
+       m.valid_from,
+       (m.metadata->>'verification') AS verification,
+       (
+         SELECT count(*)
+         FROM project_memory_sources s
+         WHERE s.memory_id = m.id
+       ) AS source_count
+     FROM project_memories m
+     WHERE m.project_id = $1 AND m.status = 'active'`,
+    [projectId]
+  );
+
+  return result.rows.map((row) =>
+    buildMemoryProfile({
+      ...row,
+      projectId: row.project_id,
+      sourceCount: Number(row.source_count),
+    })
+  );
+}
+
+async function projectMemoryCache(client, projectId, state) {
+  if (!state.projects.has(projectId)) {
+    state.projects.set(projectId, await loadActiveMemories(client, projectId));
+  }
+
+  return state.projects.get(projectId);
+}
+
+function findNearDuplicate(memories, candidate, threshold) {
+  let best = null;
+
+  for (const memory of memories) {
+    if (memory.generic && candidate.generic) continue;
+
+    if (!isNearDuplicate(memory, candidate, threshold)) continue;
+
+    const score = memorySimilarity(memory, candidate);
+
+    if (!best || score > best.score) {
+      best = { memory, score };
+    }
+  }
+
+  return best;
+}
+
+async function attachSources(client, memoryId, evidence, evidenceMap) {
+  let sources = 0;
+
+  for (const item of evidence) {
+    const contextMessageId = evidenceMap.get(item?.messageId);
+
+    if (!contextMessageId) continue;
+
+    const sourceInsert = await client.query(
+      `INSERT INTO project_memory_sources (memory_id, context_message_id, source_role)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (memory_id, context_message_id) DO NOTHING`,
+      [memoryId, contextMessageId, buildSourceRole(item)]
+    );
+
+    sources += sourceInsert.rowCount;
+  }
+
+  return sources;
+}
+
+async function mergeIntoMemory(
+  client,
+  existing,
+  candidate,
+  evidenceMap,
+  similarity
+) {
+  const profile = candidateProfile(candidate);
+  const quality = qualityScore(profile);
+  const sources = await attachSources(
+    client,
+    existing.id,
+    candidate.evidence,
+    evidenceMap
+  );
+
+  const metadata = {
+    ...(existing.metadata ?? {}),
+    lastMergedAt: new Date().toISOString(),
+    lastMergedCandidateId: candidate.id,
+    lastMergeSimilarity: Number(similarity.toFixed(4)),
+    lastMergeQuality: Number(quality.toFixed(4)),
+    mergedCandidateIds: [
+      ...new Set(
+        [
+          ...(existing.metadata?.mergedCandidateIds ?? []),
+          candidate.id,
+        ].filter(Boolean)
+      ),
+    ].slice(-20),
+  };
+
+  await client.query(
+    `UPDATE project_memories
+     SET confidence = GREATEST(confidence, $2),
+         importance = GREATEST(importance, $3),
+         metadata = $4::jsonb,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [
+      existing.id,
+      Number(candidate.confidence),
+      Number(candidate.importance),
+      JSON.stringify(metadata),
+    ]
+  );
+
+  existing.metadata = metadata;
+  existing.confidence = Math.max(
+    Number(existing.confidence),
+    Number(candidate.confidence)
+  );
+  existing.importance = Math.max(
+    Number(existing.importance),
+    Number(candidate.importance)
+  );
+  existing.sourceCount = Number(existing.sourceCount ?? 0) + sources;
+
+  return { sources, quality };
+}
+
 async function promoteCandidate(
   client,
-  { candidate, session, evidenceMap, apply, refreshTitles, supersedes }
+  {
+    candidate,
+    session,
+    evidenceMap,
+    apply,
+    refreshTitles,
+    supersedes,
+    projectMemories,
+    dedupeMode,
+    dedupeThreshold,
+  }
 ) {
   const title = cleanText(candidate.title, 300);
   const content = cleanText(candidate.content, 4000);
+  const profile = candidateProfile(candidate);
+  const quality = qualityScore(profile);
 
   const metadata = {
     candidateId: candidate.id,
@@ -203,16 +385,66 @@ async function promoteCandidate(
     sessionId: session.id,
     sessionTitle: session.title ?? null,
     extractorVersion: 1,
+    quality: Number(quality.toFixed(4)),
     promotedAt: new Date().toISOString(),
   };
 
   let version = 1;
+  let nearDuplicate = null;
+
+  if (!supersedes && dedupeMode !== "off") {
+    nearDuplicate = findNearDuplicate(
+      projectMemories ?? [],
+      profile,
+      dedupeThreshold
+    );
+  }
+
+  if (nearDuplicate && dedupeMode === "skip") {
+    return {
+      action: apply ? "near_duplicate" : "would_skip_duplicate",
+      memoryId: nearDuplicate.memory.id,
+      sources: 0,
+      quality,
+      similarity: nearDuplicate.score,
+    };
+  }
+
+  if (nearDuplicate && dedupeMode === "merge") {
+    if (!apply) {
+      return {
+        action: "would_merge",
+        memoryId: nearDuplicate.memory.id,
+        sources: evidenceMap.size,
+        quality,
+        similarity: nearDuplicate.score,
+      };
+    }
+
+    const merged = await mergeIntoMemory(
+      client,
+      nearDuplicate.memory,
+      candidate,
+      evidenceMap,
+      nearDuplicate.score
+    );
+
+    return {
+      action: "merged",
+      memoryId: nearDuplicate.memory.id,
+      sources: merged.sources,
+      quality,
+      similarity: nearDuplicate.score,
+    };
+  }
 
   if (!apply) {
     return {
       action: "would_insert",
       memoryId: null,
       sources: evidenceMap.size,
+      quality,
+      similarity: null,
     };
   }
 
@@ -319,44 +551,62 @@ async function promoteCandidate(
     titleUpdated = update.rowCount > 0;
   }
 
-  let sources = 0;
+  const sources = await attachSources(
+    client,
+    memoryId,
+    candidate.evidence,
+    evidenceMap
+  );
 
-  for (const evidence of candidate.evidence) {
-    const contextMessageId = evidenceMap.get(evidence?.messageId);
-
-    if (!contextMessageId) continue;
-
-    const sourceInsert = await client.query(
-      `INSERT INTO project_memory_sources (memory_id, context_message_id, source_role)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (memory_id, context_message_id) DO NOTHING`,
-      [memoryId, contextMessageId, buildSourceRole(evidence)]
+  if (projectMemories) {
+    const existing = projectMemories.find(
+      (memory) => String(memory.id) === String(memoryId)
     );
 
-    sources += sourceInsert.rowCount;
+    if (existing) {
+      existing.sourceCount = Number(existing.sourceCount ?? 0) + sources;
+    } else if (action === "inserted") {
+      projectMemories.push(
+        buildMemoryProfile({
+          id: memoryId,
+          projectId: session.project_id,
+          category: candidate.category,
+          title,
+          content,
+          confidence: Number(candidate.confidence),
+          importance: Number(candidate.importance),
+          verification: candidate.verification,
+          sourceCount: sources,
+          metadata,
+          validFrom: new Date().toISOString(),
+        })
+      );
+    }
   }
 
-  return { action, memoryId, sources, titleUpdated };
+  return { action, memoryId, sources, titleUpdated, quality, similarity: null };
 }
 
-async function processFile(client, file, options) {
-  const raw = await readFile(file, "utf8");
-  const payload = JSON.parse(raw);
-
+async function processCandidatePayload(
+  client,
+  payload,
+  options,
+  state = { projects: new Map() }
+) {
   const sessionId = payload?.session?.id;
 
   if (!sessionId) {
-    return { file, error: "missing_session_id", results: [] };
+    return { file: null, error: "missing_session_id", results: [] };
   }
 
   const session = await loadSession(client, sessionId);
 
   if (!session) {
-    return { file, error: "session_not_found", results: [] };
+    return { file: null, error: "session_not_found", results: [] };
   }
 
   if (payload.projectId && payload.projectId !== session.project_id) {
-    return { file, error: "project_mismatch", results: [] };
+    return { file: null, error: "project_mismatch", results: [] };
   }
 
   const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
@@ -365,17 +615,17 @@ async function processFile(client, file, options) {
   for (const candidate of candidates) {
     const reasons = validateCandidate(candidate, options);
 
-    if (reasons.length) {
-      selected.push({ candidate, reasons });
-      continue;
-    }
-
-    selected.push({ candidate, reasons: [] });
+    selected.push({ candidate, reasons });
   }
 
   const promotable = selected.filter((item) => !item.reasons.length);
   const limited = options.limit ? promotable.slice(0, options.limit) : promotable;
   const results = [];
+  const projectMemories = await projectMemoryCache(
+    client,
+    session.project_id,
+    state
+  );
 
   for (const item of selected) {
     if (item.reasons.length) {
@@ -385,6 +635,7 @@ async function processFile(client, file, options) {
         reasons: item.reasons,
         category: item.candidate.category,
         confidence: Number(item.candidate.confidence),
+        quality: qualityScore(candidateProfile(item.candidate)),
         title: item.candidate.title,
       });
     }
@@ -414,6 +665,9 @@ async function processFile(client, file, options) {
       apply: options.apply,
       refreshTitles: options.refreshTitles,
       supersedes: options.supersedes,
+      projectMemories,
+      dedupeMode: options.dedupeMode,
+      dedupeThreshold: options.dedupeThreshold,
     });
 
     results.push({
@@ -424,10 +678,11 @@ async function processFile(client, file, options) {
       titleUpdated: result.titleUpdated,
       category: candidate.category,
       confidence: Number(candidate.confidence),
+      quality: result.quality,
+      similarity: result.similarity,
       title: candidate.title,
       supersedes: options.supersedes,
-      missingEvidence:
-        candidate.evidence.length - evidenceMap.size,
+      missingEvidence: candidate.evidence.length - evidenceMap.size,
     });
   }
 
@@ -437,10 +692,19 @@ async function processFile(client, file, options) {
     reasons: ["over_limit"],
     category: item.candidate.category,
     confidence: Number(item.candidate.confidence),
+    quality: qualityScore(candidateProfile(item.candidate)),
     title: item.candidate.title,
   }));
 
-  return { file, session, results: [...results, ...overflow] };
+  return { file: null, session, results: [...results, ...overflow] };
+}
+
+async function processFile(client, file, options, state) {
+  const raw = await readFile(file, "utf8");
+  const payload = JSON.parse(raw);
+  const output = await processCandidatePayload(client, payload, options, state);
+
+  return { ...output, file };
 }
 
 function summarize(results) {
@@ -492,6 +756,16 @@ async function main() {
       args["min-confidence"] === undefined
         ? 0.55
         : Number(args["min-confidence"]),
+    minQuality:
+      args["min-quality"] === undefined
+        ? DEFAULT_MIN_QUALITY
+        : Number(args["min-quality"]),
+    dedupeMode:
+      typeof args["dedupe-mode"] === "string" ? args["dedupe-mode"] : "merge",
+    dedupeThreshold:
+      args["dedupe-threshold"] === undefined
+        ? DEFAULT_SIMILARITY_THRESHOLD
+        : Number(args["dedupe-threshold"]),
     limit: args.limit === undefined ? 0 : Number(args.limit),
     skipUnverified: args["skip-unverified"] === true,
     supersedes: typeof args.supersedes === "string" ? args.supersedes : null,
@@ -502,23 +776,40 @@ async function main() {
     throw new Error("Invalid --min-confidence");
   }
 
+  if (!Number.isFinite(options.minQuality)) {
+    throw new Error("Invalid --min-quality");
+  }
+
+  if (!["off", "skip", "merge"].includes(options.dedupeMode)) {
+    throw new Error("Invalid --dedupe-mode (off, skip, merge)");
+  }
+
+  if (
+    !Number.isFinite(options.dedupeThreshold) ||
+    options.dedupeThreshold < 0 ||
+    options.dedupeThreshold > 1
+  ) {
+    throw new Error("Invalid --dedupe-threshold");
+  }
+
   if (!Number.isInteger(options.limit) || options.limit < 0) {
     throw new Error("Invalid --limit");
   }
 
   if (options.supersedes && !/^\d+$/.test(options.supersedes)) {
-    throw new Error("Invalid --supersedes: harus berupa ID memori (angka)");
+    throw new Error("Invalid --supersedes: must be a numeric memory ID");
   }
 
   const files = await collectFiles(file);
   const client = await pool.connect();
   const allResults = [];
+  const state = { projects: new Map() };
 
   try {
     await client.query("BEGIN");
 
     for (const current of files) {
-      const output = await processFile(client, current, options);
+      const output = await processFile(client, current, options, state);
 
       if (!options.quiet) {
         console.log(`\n[Memory] File: ${path.relative(process.cwd(), current)}`);
@@ -545,16 +836,28 @@ async function main() {
 
         if (options.quiet) continue;
 
-        if (!["would_insert", "inserted", "duplicate"].includes(result.action)) {
+        if (
+          ![
+            "would_insert",
+            "inserted",
+            "duplicate",
+            "would_merge",
+            "merged",
+            "would_skip_duplicate",
+            "near_duplicate",
+          ].includes(result.action)
+        ) {
           continue;
         }
 
         console.log(
-          `  ${result.action.padEnd(12, " ")} ${result.id} conf=${Number(
+          `  ${result.action.padEnd(20, " ")} ${result.id} conf=${Number(
             result.confidence
-          ).toFixed(2)} sources=${result.sources}${
-            result.titleUpdated ? " title=refreshed" : ""
-          } ${result.title}`
+          ).toFixed(2)} quality=${Number(result.quality ?? 0).toFixed(
+            2
+          )} sources=${result.sources}${
+            result.similarity ? ` similarity=${result.similarity.toFixed(3)}` : ""
+          }${result.titleUpdated ? " title=refreshed" : ""} ${result.title}`
         );
       }
 
@@ -597,11 +900,27 @@ async function main() {
   console.log("[Memory] By category:", summarizeCategories(allResults));
 }
 
-main()
-  .catch((error) => {
-    console.error("[Memory] Failed:", error.message);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    await pool.end();
-  });
+export {
+  candidateProfile,
+  cleanText,
+  loadActiveMemories,
+  processCandidatePayload,
+  processFile,
+  promoteCandidate,
+  validateCandidate,
+};
+
+const isMain =
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  main()
+    .catch((error) => {
+      console.error("[Memory] Failed:", error.message);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      await pool.end();
+    });
+}
