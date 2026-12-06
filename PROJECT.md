@@ -119,8 +119,8 @@ The Next.js dashboard (`dashboard/`) displays usage analytics and project memory
 - Summary cards: requests, input/output tokens, reasoning, cache read/write, total cost.
 - Daily trend chart, top models table, top projects table.
 - API: `/api/overview` (analytics) and `/api/health`.
-- **Memory UI**: `/memories` — memory list with project, category, status, confidence filters, search, and pagination. Detail view shows full content, verification metadata, and the list of evidence sources.
-- Memory API: `GET /api/memories` (list + filters) and `GET /api/memories/[id]` (detail + sources).
+- **Memory UI**: `/memories` — memory list with project, category, status, confidence filters, search, and pagination. Detail view shows full content, verification metadata, evidence sources, and status action buttons (archive / supersede / restore to active).
+- Memory API: `GET /api/memories` (list + filters), `GET /api/memories/[id]` (detail + sources), and `PATCH /api/memories/[id]` (change status to `active`/`superseded`/`archived`).
 - A "Memory" link is added to the Overview page header.
 
 Last build status: `npm run lint` clean and `npm run build` succeeded. Routes `/` and `/memories` are static; the APIs are dynamic.
@@ -191,6 +191,20 @@ Behavior:
 - Evidence that cannot be found in the archive is skipped.
 - Candidates with secret patterns are rejected.
 - `user` → `source_role=origin`; assistant/tool → `supporting`.
+
+#### Promoting `general` / `implementation` without edits
+
+Categories `general` and `implementation` often come from casual discussion or implementation notes. Their confidence and quality can be lower than `issue` or `decision`. Use lower thresholds selectively:
+
+```powershell
+# Dry-run: see how many general/implementation candidates would be promoted
+npm run memory:promote -- --file logs/memory-candidates --category general,implementation --min-confidence 0.4 --min-quality 0.15
+
+# Apply: promote only those passing the lower threshold
+npm run memory:promote -- --file logs/memory-candidates --category general,implementation --min-confidence 0.4 --min-quality 0.15 --apply --quiet
+```
+
+Trade-off: lower thresholds increase recall but may include lower-signal memories. Review the dry-run output before `--apply`.
 
 ### Memory deduplication
 
@@ -358,9 +372,9 @@ npm run lint     # eslint
 Available pages:
 
 - `/` — Overview analytics (KPIs, daily trend, models, projects).
-- `/memories` — Project memory list with filters and detail.
+- `/memories` — Project memory list with filters and detail. Detail panel includes status action buttons (archive / supersede / restore to active).
 - `/api/memories` — Memory list (query: `project`, `category`, `status`, `search`, `min-confidence`, `limit`, `offset`).
-- `/api/memories/[id]` — Memory detail + evidence sources.
+- `/api/memories/[id]` — Memory detail + evidence sources. `PATCH` changes status (`active`/`superseded`/`archived`).
 
 ### Test
 
@@ -560,3 +574,10 @@ The integration document (`docs/OPENCODE-INTEGRATION.md`) must also be updated i
 - Added `memory:retrieve-task` to Commands and Pattern 5 to `docs/OPENCODE-INTEGRATION.md`.
 - Added AGENTS.md template example for target projects.
 - Tested: `--task "upload foto validasi MIME gagal"` returns 4 items within ~1200 token budget with quality scores and sources.
+
+### 2026-12-06 (continued 3)
+
+- Documented selective promotion for `general` / `implementation` categories with lower thresholds (`--min-confidence 0.4 --min-quality 0.15`) in Commands; dry-run showed 1061 `general` + 400 `implementation` would_merge candidates would pass.
+- Added `PATCH /api/memories/[id]` to dashboard API for changing memory status (`active`/`superseded`/`archived`).
+- Added status action buttons (Arsipkan / Digantikan / Kembalikan ke aktif) to the memory detail panel in `/memories` UI.
+- Dashboard lint and build both pass after adding PATCH route and UI actions.

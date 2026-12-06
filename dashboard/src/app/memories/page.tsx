@@ -136,9 +136,16 @@ function MemoryListItem({
 function MemoryDetailPanel({
   detail,
   onClose,
+  updateMemoryStatus,
+  actionLoading,
 }: {
   detail: MemoryDetail;
   onClose: () => void;
+  updateMemoryStatus: (
+    memoryId: number,
+    status: "active" | "superseded" | "archived"
+  ) => void;
+  actionLoading: { [key: string]: boolean };
 }) {
   const memory = detail.memory;
   const updated = new Date(memory.updated_at).toLocaleString("id-ID", {
@@ -195,6 +202,43 @@ function MemoryDetailPanel({
                     Digantikan
                   </span>
                 )}
+                <div className="ml-auto flex gap-1">
+                  {memory.status === "active" ? (
+                    <>
+                      <button
+                        onClick={() =>
+                          updateMemoryStatus(Number(memory.id), "archived")
+                        }
+                        disabled={actionLoading[String(memory.id)]}
+                        className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-300 transition hover:bg-slate-700 disabled:opacity-50"
+                        aria-label="Arsipkan memori"
+                      >
+                        Arsipkan
+                      </button>
+                      <button
+                        onClick={() =>
+                          updateMemoryStatus(Number(memory.id), "superseded")
+                        }
+                        disabled={actionLoading[String(memory.id)]}
+                        className="rounded-lg border border-amber-800/50 bg-amber-900/20 px-2 py-1 text-xs text-amber-300 transition hover:bg-amber-900 disabled:opacity-50"
+                        aria-label="Tandai sebagai digantikan"
+                      >
+                        Digantikan
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() =>
+                        updateMemoryStatus(Number(memory.id), "active")
+                      }
+                      disabled={actionLoading[String(memory.id)]}
+                      className="rounded-lg border border-sky-500/50 bg-sky-900/20 px-2 py-1 text-xs text-sky-300 transition hover:bg-sky-900 disabled:opacity-50"
+                      aria-label="Kembalikan ke aktif"
+                    >
+                      Kembalikan ke aktif
+                    </button>
+                  )}
+                </div>
               </div>
 
               <h1 className="mt-1 text-2xl font-semibold text-white tracking-tight leading-snug">
@@ -318,6 +362,9 @@ export default function MemoriesPage() {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [actionLoading, setActionLoading] = useState<{
+    [key: string]: boolean;
+  }>({});
   const [options, setOptions] = useState<{
     projects: FilterOption[];
     categories: string[];
@@ -403,6 +450,41 @@ export default function MemoriesPage() {
 
   const closeDetail = () => {
     setDetail(null);
+  };
+
+  const updateMemoryStatus = async (
+    memoryId: number,
+    status: "active" | "superseded" | "archived"
+  ) => {
+    setActionLoading((current) => ({
+      ...current,
+      [String(memoryId)]: true,
+    }));
+
+    try {
+      const response = await fetch(`/api/memories/${memoryId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Gagal memperbarui status memori");
+      }
+
+      setDetail(null);
+      await fetchMemories();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Terjadi kesalahan tidak diketahui"
+      );
+    } finally {
+      setActionLoading((current) => {
+        const next = { ...current };
+        delete next[String(memoryId)];
+        return next;
+      });
+    }
   };
 
   const hasMore =
@@ -634,7 +716,14 @@ export default function MemoriesPage() {
         </section>
       </div>
 
-      {detail && <MemoryDetailPanel detail={detail} onClose={closeDetail} />}
+      {detail && (
+        <MemoryDetailPanel
+          detail={detail}
+          onClose={closeDetail}
+          updateMemoryStatus={updateMemoryStatus}
+          actionLoading={actionLoading}
+        />
+      )}
     </main>
   );
 }

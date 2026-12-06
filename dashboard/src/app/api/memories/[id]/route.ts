@@ -92,3 +92,71 @@ export async function GET(
     );
   }
 }
+
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  await connection();
+
+  try {
+    const { id } = await params;
+    const memoryId = Number(id);
+
+    if (!Number.isFinite(memoryId)) {
+      return Response.json({ error: "Invalid memory id" }, { status: 400 });
+    }
+
+    const body = await request.json();
+    const { status, metadata } = body;
+
+    if (status && !["active", "superseded", "archived"].includes(status)) {
+      return Response.json({ error: "Invalid status" }, { status: 400 });
+    }
+
+    const now = new Date().toISOString();
+    const updateParts: string[] = [];
+    const values: unknown[] = [];
+    let paramIndex = 1;
+
+    if (status) {
+      updateParts.push(`status = $${paramIndex++}`);
+      values.push(status);
+
+      if (status === "superseded") {
+        updateParts.push(`valid_until = $${paramIndex++}`);
+        values.push(now);
+      }
+    }
+
+    if (metadata !== undefined) {
+      updateParts.push(`metadata = $${paramIndex++}`);
+      values.push(JSON.stringify(metadata));
+    }
+
+    updateParts.push(`updated_at = $${paramIndex++}`);
+    values.push(now);
+
+    values.push(memoryId);
+
+    const result = await pool.query(
+      `UPDATE project_memories
+       SET ${updateParts.join(", ")}
+       WHERE id = $${paramIndex}
+       RETURNING id, status, updated_at`,
+      values
+    );
+
+    if (!result.rowCount) {
+      return Response.json({ error: "Memory not found" }, { status: 404 });
+    }
+
+    return Response.json({ ok: true, memory: result.rows[0] });
+  } catch (error) {
+    console.error("Memory patch API error:", error);
+    return Response.json(
+      { error: "Failed to update memory" },
+      { status: 500 }
+    );
+  }
+}
