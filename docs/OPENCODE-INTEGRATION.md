@@ -108,14 +108,31 @@ If you want the agent to call memory automatically, add instructions to `AGENTS.
 ```markdown
 ## Project memory
 
-Before changing code, search project memory:
+Before changing code, retrieve relevant project memory:
 
-    node <analytics-repo>\src\memory\searchMemories.js --query "<task summary>" --project auto
+    node <analytics-repo>\src\memory\retrieveForTask.js --task "<task summary>" --project auto
 
 Use the result as context. Do not treat `verification=unverified` memories as final facts; verify against the source code.
 ```
 
 This is an optional change made by the project owner. This system does not modify that file automatically.
+
+## Pattern 5 — automatic pre-task retrieval (recommended)
+
+Call `memory:retrieve-task` before starting any coding task. It resolves the project from the current directory (`--project auto`), searches memory with query expansion, and returns results within a token budget.
+
+```powershell
+# From the target project directory
+npm run memory:retrieve-task -- --task "<task summary>"
+
+# Pipe via stdin
+"<task summary>" | node src\memory\retrieveForTask.js --project auto
+
+# JSON for plugin/tool integration
+node src\memory\retrieveForTask.js --task "<task summary>" --project auto --json
+```
+
+The output is markdown-formatted for direct inclusion as agent context, with memory title, category, confidence, importance, quality, score, source count, and content. Items are truncated to fit the token budget (`--token-budget`, default 1200).
 
 ## Security constraints
 

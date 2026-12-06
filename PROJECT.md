@@ -271,6 +271,62 @@ Output: hit@1/3/5/8, mean MRR, per-case results, saved to `logs/memory-benchmark
 - `mean MRR` = mean reciprocal rank of the first matching result.
 - Uses a fixed set of labeled queries (generic keywords only; no memory content or IDs published).
 
+### Automatic retrieval before coding
+
+```powershell
+# From the target project directory
+npm run memory:retrieve-task -- --task "Fix upload validation that accepts the wrong file type"
+
+# Pipe task description via stdin
+"Fix upload validation" | npm run memory:retrieve-task -- --project auto
+
+# JSON for tool/plugin integration
+npm run memory:retrieve-task -- --task "upload foto gagal" --project auto --json
+
+# Quiet mode (summary only)
+npm run memory:retrieve-task -- --task "upload foto gagal" --project auto --quiet
+```
+
+Options:
+
+- `--task <text>` — task description (or pipe via stdin)
+- `--project <id|directory|auto>` (`auto` = match `process.cwd()`)
+- `--limit <n>` (default 8)
+- `--token-budget <n>` (default 1200)
+- `--min-confidence <0-1>` (default 0.5)
+- `--min-quality <0-1>` (default 0.25)
+- `--json` — output JSON
+- `--quiet` — summary only
+
+Example output (markdown):
+
+```markdown
+## Project memory (4 items, ~1200 tokens)
+Task: `Fix upload validation that accepts the wrong file type`
+Project: `C:\codingan\kantor\v.3-liqa\liqa-backend`
+
+### 1. Upload validation rejects valid image files
+_issue · confidence 0.70 · importance 4 · quality 0.77 · score 0.884 · sources 3_
+
+The upload endpoint rejects valid image files because the MIME check runs before the extension check.
+
+---
+
+Use the memories above as context. Verify `verification=unverified` items against source code.
+```
+
+Pattern for `AGENTS.md` in the target project (optional):
+
+```markdown
+## Project memory
+
+Before changing code, retrieve relevant project memory:
+
+    node <analytics-repo>\src\memory\retrieveForTask.js --task "<task summary>" --project auto
+
+Use the result as context. Do not treat `verification=unverified` memories as final facts; verify against the source code.
+```
+
 ### Secret redaction
 
 ```powershell
@@ -497,3 +553,10 @@ The integration document (`docs/OPENCODE-INTEGRATION.md`) must also be updated i
 - Added query expansion to `searchMemories.js`: multi-word queries are expanded to per-keyword searches and merged, improving recall without changing per-match ranking.
 - Baseline precision (project with memories, min-quality 0.25): hit@1 40% → 60%, hit@3 40% → 60%, hit@5 40% → 60%, hit@8 40% → 73.3%, mean MRR 0.40 → 0.62.
 - Added `memory:precision-eval` npm script and documented it in Commands.
+
+### 2026-12-06 (continued 2)
+
+- Added `src/memory/retrieveForTask.js` + `npm run memory:retrieve-task`: automatic pre-task retrieval that resolves project from cwd (`--project auto`), applies query expansion, and returns memory context within a token budget. Output in markdown (default) or JSON (`--json`).
+- Added `memory:retrieve-task` to Commands and Pattern 5 to `docs/OPENCODE-INTEGRATION.md`.
+- Added AGENTS.md template example for target projects.
+- Tested: `--task "upload foto validasi MIME gagal"` returns 4 items within ~1200 token budget with quality scores and sources.

@@ -22,6 +22,7 @@
     "memory:benchmark": "node src/memory/benchmarkRetrieval.js",
     "memory:dedupe": "node src/memory/dedupeMemories.js",
     "memory:precision-eval": "node src/memory/precisionEval.js",
+    "memory:retrieve-task": "node src/memory/retrieveForTask.js",
     "memory:redact-secrets": "node src/memory/redactSecrets.js"
   },
   "keywords": [],
