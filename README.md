@@ -28,6 +28,7 @@ npm test
 
 npm run memory:candidates -- --all --only-missing --quiet
 npm run memory:search -- --query "authentication error" --project auto
+npm run memory:retrieve-task -- --task "Fix upload validation" --project auto
 npm run memory:benchmark -- --project <project-id>
 npm run memory:redact-secrets
 
@@ -35,6 +36,9 @@ npm run memory:redact-secrets
 npm run migrate
 npm run memory:dedupe -- --threshold 0.9   # dry-run
 npm run memory:dedupe -- --apply            # apply
+
+# OpenCode pre-task retrieval (PowerShell convenience wrapper, Windows)
+.\opencode-memory.ps1 -Task "Fix upload validation" -Project auto
 
 # Dashboard (separate)
 cd dashboard

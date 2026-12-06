@@ -341,6 +341,21 @@ Before changing code, retrieve relevant project memory:
 Use the result as context. Do not treat `verification=unverified` memories as final facts; verify against the source code.
 ```
 
+PowerShell convenience wrapper (Windows):
+
+```powershell
+# From any directory, point to your analytics repo checkout
+.\<analytics-repo>\opencode-memory.ps1 -Task "Fix upload validation" -Project auto
+
+# Pipe via stdin
+"Fix upload validation" | .\<analytics-repo>\opencode-memory.ps1 -Project auto
+
+# JSON output
+.\<analytics-repo>\opencode-memory.ps1 -Task "upload foto gagal" -Project auto -Json
+```
+
+Default analytics repo path is `C:\codingan\tools\opencode-analytics`; override with `-AnalyticsRepo`.
+
 ### Secret redaction
 
 ```powershell

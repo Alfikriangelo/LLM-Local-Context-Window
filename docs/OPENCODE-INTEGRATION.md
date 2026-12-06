@@ -103,14 +103,16 @@ Fields that are safe for tools to use:
 
 ## Pattern 4 — local instructions for the agent (optional)
 
-If you want the agent to call memory automatically, add instructions to `AGENTS.md` **in the target project** (not in this analytics repo, and not in the global config). Example:
+If you want the agent to call memory automatically, add instructions to `AGENTS.md` **in the target project** (not in this analytics repo, and not in the global config). A ready-to-use template is available at `AGENTS.md.template` in the analytics repo — copy it to the target project root and adjust the `<path-to-analytics-repo>` placeholder.
+
+Example `AGENTS.md` for the target project:
 
 ```markdown
 ## Project memory
 
 Before changing code, retrieve relevant project memory:
 
-    node <analytics-repo>\src\memory\retrieveForTask.js --task "<task summary>" --project auto
+    node C:\codingan\tools\opencode-analytics\src\memory\retrieveForTask.js --task "<task summary>" --project auto
 
 Use the result as context. Do not treat `verification=unverified` memories as final facts; verify against the source code.
 ```
@@ -122,14 +124,20 @@ This is an optional change made by the project owner. This system does not modif
 Call `memory:retrieve-task` before starting any coding task. It resolves the project from the current directory (`--project auto`), searches memory with query expansion, and returns results within a token budget.
 
 ```powershell
-# From the target project directory
+# From the target project directory (via npm)
 npm run memory:retrieve-task -- --task "<task summary>"
 
+# Direct node call
+node <analytics-repo>\src\memory\retrieveForTask.js --task "<task summary>" --project auto
+
 # Pipe via stdin
-"<task summary>" | node src\memory\retrieveForTask.js --project auto
+"<task summary>" | node <analytics-repo>\src\memory\retrieveForTask.js --project auto
 
 # JSON for plugin/tool integration
-node src\memory\retrieveForTask.js --task "<task summary>" --project auto --json
+node <analytics-repo>\src\memory\retrieveForTask.js --task "<task summary>" --project auto --json
+
+# PowerShell convenience wrapper (Windows)
+.\<analytics-repo>\opencode-memory.ps1 -Task "<task summary>" -Project auto
 ```
 
 The output is markdown-formatted for direct inclusion as agent context, with memory title, category, confidence, importance, quality, score, source count, and content. Items are truncated to fit the token budget (`--token-budget`, default 1200).
