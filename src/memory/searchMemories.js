@@ -260,6 +260,7 @@ export async function searchMemories({
   minConfidence,
   minQuality = DEFAULT_MIN_QUALITY,
   limit,
+  expandQuery = true,
 }) {
   const params = [
     query,
@@ -367,7 +368,7 @@ export async function searchMemories({
     }
   }
 
-  return [...merged.values()]
+  const scored = [...merged.values()]
     .map((row) => {
       const profile = buildMemoryProfile({
         ...row,
@@ -400,8 +401,47 @@ export async function searchMemories({
       };
     })
     .filter((row) => row.quality >= minQuality)
-    .sort((left, right) => right.score - left.score)
-    .slice(0, limit);
+    .sort((left, right) => right.score - left.score);
+
+  let results = scored;
+
+  // Query expansion: for multi-word queries, also search each significant
+  // keyword separately and merge the results. This improves recall without
+  // changing the ranking of individual matches.
+  if (expandQuery && query && /\s/.test(String(query))) {
+    const keywords = String(query)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4);
+
+    for (const keyword of keywords) {
+      const sub = await searchMemories({
+        query: keyword,
+        projectId,
+        categories,
+        minConfidence,
+        minQuality,
+        limit: CANDIDATE_POOL,
+        expandQuery: false,
+      });
+
+      for (const item of sub) {
+        const existing = results.find((r) => String(r.id) === String(item.id));
+        if (!existing) {
+          results.push(item);
+        }
+      }
+    }
+
+    results = results
+      .sort((left, right) => right.score - left.score)
+      .slice(0, limit);
+  } else {
+    results = results.slice(0, limit);
+  }
+
+  return results;
 }
 
 function formatMarkdown({ query, project, bundle }) {

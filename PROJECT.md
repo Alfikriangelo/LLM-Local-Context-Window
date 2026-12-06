@@ -259,6 +259,18 @@ npm run memory:benchmark -- --project <project-id> --iterations 5
 
 Output: hit/miss, item count, bundle tokens, evidence tokens, ratio, avg/p95 latency.
 
+### Precision evaluation
+
+```powershell
+npm run memory:precision-eval -- --project <project-id> --min-quality 0.25
+```
+
+Output: hit@1/3/5/8, mean MRR, per-case results, saved to `logs/memory-benchmark/precision-eval-*.json` (git-ignored).
+
+- `hit@K` = the expected keyword appears in title or content of any of the top-K results.
+- `mean MRR` = mean reciprocal rank of the first matching result.
+- Uses a fixed set of labeled queries (generic keywords only; no memory content or IDs published).
+
 ### Secret redaction
 
 ```powershell
@@ -478,3 +490,10 @@ The integration document (`docs/OPENCODE-INTEGRATION.md`) must also be updated i
 - Ran dedupe `--apply`: 28 groups / 35 memories superseded / 59 sources moved; active count decreased by the number of superseded rows; no orphan sources. Re-ran benchmark: same hit quality, slightly lower latency.
 - Ran `npm run memory:redact-secrets`: 0 changes (already clean).
 - Dashboard lint and build both pass locally.
+
+### 2026-12-06 (continued)
+
+- Added `src/memory/precisionEval.js` + `npm run memory:precision-eval`: labeled precision evaluation (hit@1/3/5/8, mean MRR), output saved to `logs/memory-benchmark/` (git-ignored, no real data).
+- Added query expansion to `searchMemories.js`: multi-word queries are expanded to per-keyword searches and merged, improving recall without changing per-match ranking.
+- Baseline precision (project with memories, min-quality 0.25): hit@1 40% → 60%, hit@3 40% → 60%, hit@5 40% → 60%, hit@8 40% → 73.3%, mean MRR 0.40 → 0.62.
+- Added `memory:precision-eval` npm script and documented it in Commands.
