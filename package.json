@@ -1,0 +1,30 @@
+{
+  "name": "opencode-analytics",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/index.js",
+    "test:opencode": "node src/testOpenCodeApi.js",
+    "sync": "node src/sync.js",
+    "backfill:timestamps": "node src/backfillMessageTimestamps.js",
+    "rearchive:user": "node src/rearchiveUserMessages.js",
+    "memory:candidates": "node src/memory/extractCandidates.js",
+    "memory:promote": "node src/memory/promoteCandidates.js",
+    "memory:search": "node src/memory/searchMemories.js",
+    "memory:benchmark": "node src/memory/benchmarkRetrieval.js",
+    "memory:redact-secrets": "node src/memory/redactSecrets.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1"
+  }
+}
