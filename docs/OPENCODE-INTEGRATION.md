@@ -1,21 +1,21 @@
-# Integrasi OpenCode
+# OpenCode Integration
 
-Tujuan: agent OpenCode bisa memanggil memori project sebelum mulai coding, tanpa mengubah source project target dan tanpa mengubah config/DB global OpenCode.
+Goal: an OpenCode agent can call project memory before starting to code, without modifying the target project's source and without modifying the global OpenCode config/DB.
 
-## Cara kerja
+## How it works
 
-`memory:search` adalah CLI read-only:
+`memory:search` is a read-only CLI:
 
-1. Mencari `project_memories` milik satu project.
-2. Meranking hasil dengan FTS + importance + confidence + recency.
-3. Memotong hasil sesuai token budget.
-4. Mengeluarkan markdown (default) atau JSON (`--json`).
+1. Finds `project_memories` belonging to one project.
+2. Ranks results by FTS + importance + confidence + recency.
+3. Truncates results according to the token budget.
+4. Outputs markdown (default) or JSON (`--json`).
 
-Tidak ada operasi tulis ke database saat retrieval.
+There are no write operations to the database during retrieval.
 
-## Pola 1 — manual / agent bash tool
+## Pattern 1 — manual / agent bash tool
 
-Dari direktori project target:
+From the target project directory:
 
 ```powershell
 node <analytics-repo>\src\memory\searchMemories.js `
@@ -23,44 +23,44 @@ node <analytics-repo>\src\memory\searchMemories.js `
   --project auto
 ```
 
-Atau lewat npm dari root analytics:
+Or via npm from the analytics root:
 
 ```powershell
 npm run memory:search -- --query "authentication error" --project auto
 ```
 
-`--project auto` mencocokkan `process.cwd()` dengan direktori project yang tercatat. Jika ada dua project dengan path mirip, gunakan `project_id` eksplisit.
+`--project auto` matches `process.cwd()` against recorded project directories. If two projects have similar paths, use an explicit `project_id`.
 
-Contoh bentuk output:
+Example output shape:
 
 ```markdown
 ## Project memory (N items, ~T tokens)
 Query: `authentication error`
 Project: `<project-directory>`
 
-### 1. <judul memori>
+### 1. <memory title>
 _issue · confidence 0.65 · importance 4 · score 0.000 · sources N_
 
-<ringkasan memori yang relevan>
+<relevant memory summary>
 ```
 
-## Pola 2 — stdin
+## Pattern 2 — stdin
 
-Cocok untuk agent yang sudah punya deskripsi task panjang:
+Suitable for an agent that already has a long task description:
 
 ```powershell
-$task = "Perbaiki validasi upload yang menerima tipe file salah"
+$task = "Fix upload validation that accepts the wrong file type"
 $task | node <analytics-repo>\src\memory\searchMemories.js --stdin --project auto
 ```
 
-## Pola 3 — JSON untuk tool/plugin
+## Pattern 3 — JSON for tools/plugins
 
 ```powershell
 node <analytics-repo>\src\memory\searchMemories.js `
   --query "upload validation" --project auto --json
 ```
 
-Bentuk output:
+Output shape:
 
 ```json
 {
@@ -73,8 +73,8 @@ Bentuk output:
     {
       "id": "<memory-id>",
       "category": "issue",
-      "title": "<judul>",
-      "content": "<konten>",
+      "title": "<title>",
+      "content": "<content>",
       "confidence": 0.65,
       "importance": 4,
       "sourceCount": 0,
@@ -87,61 +87,62 @@ Bentuk output:
 }
 ```
 
-Field yang aman dipakai tool:
+Fields that are safe for tools to use:
 
 - `items[].title`, `items[].content`
 - `items[].category`, `items[].confidence`, `items[].importance`
 - `items[].sourceCount`
 - `totalTokens`
 
-## Pola 4 — instruksi lokal untuk agent (opsional)
+## Pattern 4 — local instructions for the agent (optional)
 
-Jika Anda ingin agent otomatis memanggil memori, tambahkan instruksi ke `AGENTS.md` **di project target** (bukan di repo analytics ini, dan bukan config global). Contoh:
+If you want the agent to call memory automatically, add instructions to `AGENTS.md` **in the target project** (not in this analytics repo, and not in the global config). Example:
 
 ```markdown
 ## Project memory
 
-Sebelum mengubah kode, cari memori project:
+Before changing code, search project memory:
 
-    node <analytics-repo>\src\memory\searchMemories.js --query "<ringkasan task>" --project auto
+    node <analytics-repo>\src\memory\searchMemories.js --query "<task summary>" --project auto
 
-Gunakan hasilnya sebagai konteks. Jangan menganggap memori `verification=unverified` sebagai fakta final; verifikasi ke source code.
+Use the result as context. Do not treat `verification=unverified` memories as final facts; verify against the source code.
 ```
 
-Ini adalah perubahan opsional yang dilakukan pemilik project. Sistem ini tidak mengubah file tersebut secara otomatis.
+This is an optional change made by the project owner. This system does not modify that file automatically.
 
-## Batasan keamanan
+## Security constraints
 
-- Retrieval **tidak menulis** ke DB.
-- Promosi hanya lewat `memory:promote` dan hanya kandidat terpilih.
-- Jangan pernah menjalankan `--apply` tanpa review kandidat.
-- Jangan menambahkan secret ke memori. Scrub berjalan, tetapi review manusia tetap wajib.
-- Jangan mengubah source project target atau config/DB global OpenCode.
-- Jangan commit `.env`, `logs/`, sample percakapan, atau dump database.
+- Retrieval **does not write** to the DB.
+- Promotion happens only through `memory:promote` and only for selected candidates.
+- Never run `--apply` without reviewing candidates.
+- Do not add secrets to memories. Scrubbing runs, but human review is still required.
+- Do not modify the target project's source or the global OpenCode config/DB.
+- Do not commit `.env`, `logs/`, conversation samples, or database dumps.
 
 ## Troubleshooting
 
-| Gejala | Penyebab | Solusi |
+| Symptom | Cause | Solution |
 |---|---|---|
-| `Environment variable DB_HOST is required` | `.env` tidak ditemukan | Jalankan dari repo analytics, atau pastikan `.env` ada di root repo. Loading `.env` sudah relatif ke root repo. |
-| `Ambiguous project` | Substring direktori cocok dengan >1 project | Pakai `--project <project-id>` persis. |
-| `No project matches current directory` | `cwd` bukan di dalam direktori project terarsip | Jalankan dari direktori project, atau pakai `--project <id>`. |
-| Hasil kosong | Query terlalu spesifik / memori belum dipromosikan | Coba kata kunci lebih pendek; cek `--list-projects`; promosikan kandidat terkait. |
-| Hasil terpotong `...` | Token budget habis | Naikkan `--token-budget` atau turunkan `--limit`. |
+| `Environment variable DB_HOST is required` | `.env` not found | Run from the analytics repo, or make sure `.env` is at the repository root. `.env` loading is already relative to the repository root. |
+| `Ambiguous project` | Directory substring matches more than one project | Use the exact `--project <project-id>`. |
+| `No project matches current directory` | `cwd` is not inside an archived project directory | Run from the project directory, or use `--project <id>`. |
+| Empty results | Query too specific / memory not promoted yet | Try shorter keywords; check `--list-projects`; promote the relevant candidates. |
+| Truncated result `...` | Token budget exhausted | Increase `--token-budget` or lower `--limit`. |
 
 ## Update Log
 
 ### 2026-12-04
 
-- Menambah dokumentasi integrasi.
-- Menambah dukungan `--project auto` dan `--stdin`.
-- Menambah output JSON dengan `matchType` dan `tokens`.
+- Added integration documentation.
+- Added `--project auto` and `--stdin` support.
+- Added JSON output with `matchType` and `tokens`.
 
-### 2026-12-04 (lanjutan)
+### 2026-12-04 (continued)
 
-- Audit plugin OpenCode v2.1.4: perintah plugin tersedia, tetapi mengubah global config; diputuskan tetap pakai CLI read-only.
-- `--supersedes <id>` di `promoteCandidates.js` untuk versioning dan memori lama yang digantikan.
+- Audited OpenCode plugin v2.1.4: plugin commands are available but modify the global config; decided to keep using the read-only CLI.
+- `--supersedes <id>` in `promoteCandidates.js` for versioning and replacing old memories.
 
 ### 2026-12-06
 
-- Sanitasi contoh: path, project ID, session ID, query, dan output memakai placeholder.
+- Sanitized examples: paths, project IDs, session IDs, queries, and output use placeholders.
+- Translated the document to English.

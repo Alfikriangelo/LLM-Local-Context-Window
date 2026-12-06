@@ -1,26 +1,26 @@
 # opencode-analytics
 
-Analytics usage OpenCode + memori koding per project, berjalan lokal di PostgreSQL.
+OpenCode usage analytics + per-project coding memory, running locally on PostgreSQL.
 
-- Arsip sesi, usage event, dan percakapan.
-- Ekstraksi kandidat memori deterministik untuk seluruh sesi (`--all`).
-- Promosi memori terkurasi dengan evidence, dedupe, `--supersedes` (versioning), dan redaksi secret.
-- Retrieval dengan ranking dan token budget.
-- Dashboard Next.js untuk analytics usage dan memori koding per project (`/memories`).
+- Archive sessions, usage events, and conversations.
+- Deterministic memory candidate extraction for all sessions (`--all`).
+- Curated memory promotion with evidence, dedupe, `--supersedes` (versioning), and secret redaction.
+- Retrieval with ranking and a token budget.
+- Next.js dashboard for usage analytics and per-project coding memory (`/memories`).
 
 Repository: [`Alfikriangelo/LLM-Local-Context-Window`](https://github.com/Alfikriangelo/LLM-Local-Context-Window)
 
-Dokumentasi lengkap: [`PROJECT.md`](PROJECT.md)
+Full documentation: [`PROJECT.md`](PROJECT.md)
 
-Integrasi OpenCode: [`docs/OPENCODE-INTEGRATION.md`](docs/OPENCODE-INTEGRATION.md)
+OpenCode integration: [`docs/OPENCODE-INTEGRATION.md`](docs/OPENCODE-INTEGRATION.md)
 
-> Repo ini tidak memuat database, percakapan, path lokal, project ID, session ID, atau isi memori. Semua data operasional tetap lokal dan di-ignore oleh git.
+> This repository contains no database, conversations, local paths, project IDs, session IDs, or memory contents. All operational data stays local and is ignored by git.
 
 ## Quick start
 
 ```powershell
 npm install
-copy .env.example .env   # isi kredensial database lokal
+copy .env.example .env   # fill in your local database credentials
 npm run sync
 npm test
 
@@ -29,9 +29,9 @@ npm run memory:search -- --query "authentication error" --project auto
 npm run memory:benchmark -- --project <project-id>
 npm run memory:redact-secrets
 
-# Dashboard (terpisah)
+# Dashboard (separate)
 cd dashboard
 npm run dev
 ```
 
-Lihat status data lokal lewat query database atau `--list-projects`.
+Inspect local data status through database queries or `--list-projects`.

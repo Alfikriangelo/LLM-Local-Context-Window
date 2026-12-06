@@ -1,31 +1,31 @@
 # OpenCode Analytics + Project Memory
 
-Sistem lokal untuk:
+A local system to:
 
-1. Mengarsipkan usage event dan percakapan OpenCode ke PostgreSQL.
-2. Menambang **memori koding per project** dari arsip tersebut.
-3. Mengambil memori yang relevan dengan budget token kecil, siap dipakai agent sebelum coding.
+1. Archive OpenCode usage events and conversations into PostgreSQL.
+2. Mine **per-project coding memory** from that archive.
+3. Retrieve relevant memory within a small token budget, ready for an agent to use before coding.
 
-Semua proses berjalan lokal. Tidak ada LLM, embedding, atau model generatif.
+Everything runs locally. There is no LLM, embedding, or generative model.
 
-> Dokumen ini tidak memuat data asli: path, project ID, session ID, isi memori, dan angka operasional sengaja tidak dipublikasikan. Setiap penambahan fitur, script, tabel, atau perubahan perilaku **wajib** memperbarui bagian **Perintah** dan **Update Log** di file ini.
-
----
-
-## 1. Prinsip dan batasan
-
-- **Read-only untuk sumber eksternal.** Project target dan config/DB global OpenCode tidak diubah.
-- **Project isolation.** Memori selalu difilter dengan `project_id`.
-- **Evidence-first.** Setiap memori tertaut ke pesan arsip asal (`project_memory_sources`).
-- **Tidak ada klaim penghematan tanpa benchmark.** Angka benchmark adalah perbandingan ukuran konteks, bukan klaim billing.
-- **Deterministik.** Ekstraksi dan ranking memakai aturan/SQL, bukan model generatif.
-- **Aman dari secret.** Kandidat dan memori melewati scrub pola header, Bearer token, presigned URL, token umum, dan env key berpola `PREFIX_SECRET`. Audit ulang: `npm run memory:redact-secrets`.
-- **Satu langkah per perubahan.** Ekstraksi → review kandidat → promosi → verifikasi retrieval.
-- **Data operasional tetap lokal.** File `.env`, `logs/`, sample percakapan, dan dump database tidak boleh masuk repo.
+> This document contains no real data: paths, project IDs, session IDs, memory contents, and operational counts are intentionally not published. Every new feature, script, table, or behavior change **must** update the **Commands** and **Update Log** sections of this file.
 
 ---
 
-## 2. Arsitektur
+## 1. Principles and constraints
+
+- **Read-only for external sources.** The target project and the global OpenCode config/DB are not modified.
+- **Project isolation.** Memory is always filtered by `project_id`.
+- **Evidence-first.** Every memory is linked to its source archive message (`project_memory_sources`).
+- **No savings claims without a benchmark.** Benchmark numbers are context-size comparisons, not billing claims.
+- **Deterministic.** Extraction and ranking use rules/SQL, not a generative model.
+- **Secret-safe.** Candidates and memories pass through a scrubber for header patterns, Bearer tokens, presigned URLs, generic tokens, and env keys matching `PREFIX_SECRET`. Re-audit with: `npm run memory:redact-secrets`.
+- **One step per change.** Extract → review candidates → promote → verify retrieval.
+- **Operational data stays local.** `.env`, `logs/`, conversation samples, and database dumps must not enter the repository.
+
+---
+
+## 2. Architecture
 
 ```text
 OpenCode local data
@@ -38,99 +38,99 @@ PostgreSQL: projects, sessions, usage_events, context_messages
         │
         ▼
 src/memory/extractCandidates.js   → logs/memory-candidates/*.json
-        │                           (read-only, belum masuk DB)
-        ▼  review + pilih kandidat
+        │                           (read-only, not yet in DB)
+        ▼  review + select candidates
 src/memory/promoteCandidates.js   → project_memories
         │                           project_memory_sources
         ▼
 src/memory/searchMemories.js      → context bundle (markdown/JSON)
         │
         ▼
-OpenCode agent (bash tool / integrasi lokal)
+OpenCode agent (bash tool / local integration)
 ```
 
-### Alur data memori
+### Memory data flow
 
-1. **Archive**: percakapan disimpan di `context_messages` (`content` JSONB + `content_text`).
-2. **Extract**: kandidat memori diambil dari pesan user, laporan assistant, tool edit, dan tool error. Semua teks melewati scrubber secret.
-3. **Curate**: manusia memilih kandidat; hanya kandidat terpilih yang dipromosikan.
-4. **Store**: memori aktif disimpan dengan `content_hash`, `confidence`, `importance`, dan metadata verifikasi.
-5. **Retrieve**: FTS + fallback ILIKE, lalu ranking dan pemotongan sesuai token budget.
+1. **Archive**: conversations are stored in `context_messages` (`content` JSONB + `content_text`).
+2. **Extract**: memory candidates are pulled from user messages, assistant reports, tool edits, and tool errors. All text passes through the secret scrubber.
+3. **Curate**: a human selects candidates; only selected candidates are promoted.
+4. **Store**: active memories are stored with `content_hash`, `confidence`, `importance`, and verification metadata.
+5. **Retrieve**: FTS + ILIKE fallback, then ranking and truncation according to the token budget.
 
 ---
 
-## 3. Skema database
+## 3. Database schema
 
-| Tabel | Fungsi |
+| Table | Purpose |
 |---|---|
-| `projects` | Daftar project OpenCode dan direktori kerjanya. |
-| `sessions` | Metadata sesi, model, agent, biaya, token. |
-| `usage_events` | Event usage per pesan/model. |
-| `context_messages` | Arsip pesan user/assistant/tool. |
-| `project_memories` | Memori koding terkurasi per project. |
-| `project_memory_sources` | Link memori ke pesan arsip asal. |
-| `project_memory_extraction_state` | Progres ekstraksi per project (belum dipakai aktif). |
+| `projects` | List of OpenCode projects and their working directories. |
+| `sessions` | Session metadata, model, agent, cost, tokens. |
+| `usage_events` | Usage events per message/model. |
+| `context_messages` | Archive of user/assistant/tool messages. |
+| `project_memories` | Curated coding memory per project. |
+| `project_memory_sources` | Links a memory to its source archive messages. |
+| `project_memory_extraction_state` | Extraction progress per project (not actively used yet). |
 
-Kolom penting `project_memories`:
+Key `project_memories` columns:
 
 - `category`: `architecture`, `technology`, `convention`, `decision`, `implementation`, `issue`, `workflow`, `general`
 - `status`: `active`, `superseded`, `archived`
 - `confidence`: 0–1
 - `importance`: 1–5
-- `content_hash`: dedupe untuk memori aktif per project
+- `content_hash`: dedupe for active memories per project
 - `metadata`: `candidateId`, `candidateType`, `verification`, `signals`, `sessionId`, `sessionTitle`, `extractorVersion`, `promotedAt`
-- `valid_from` / `valid_until`: masa berlaku memori
+- `valid_from` / `valid_until`: memory validity period
 
-Index yang dipakai:
+Indexes used:
 
 - Unique partial index `(project_id, content_hash) WHERE status = 'active'`
 - Index `(project_id, category, importance DESC) WHERE status = 'active'`
 - GIN FTS `to_tsvector('simple', title || ' ' || content)`
 
-### Catatan migrasi
+### Migration notes
 
-`schema_migrations` mencatat `001`–`007`. Migrasi berikutnya harus mulai dari `008`.
+`schema_migrations` records `001`–`007`. The next migration must start at `008`.
 
 ---
 
 ## 4. Status
 
-Status operasional bersifat lokal dan **tidak dipublikasikan di repo**. Untuk melihat status aktual, jalankan query langsung ke database lokal, misalnya:
+Operational status is local and **not published in the repository**. To see the actual status, run queries directly against the local database, for example:
 
 ```sql
 SELECT category, status, count(*) FROM project_memories GROUP BY 1, 2;
 SELECT count(*) FROM context_messages;
 ```
 
-Ringkasan arsitektur:
+Architecture summary:
 
-- Data usage dan percakapan diarsipkan per project.
-- Kandidat memori diekstrak deterministik dari sesi yang dipilih atau seluruh sesi.
-- Memori dipromosikan dengan evidence, dedupe `content_hash`, dan status verifikasi.
-- Retrieval memakai ranking FTS + importance + confidence + recency.
+- Usage and conversation data are archived per project.
+- Memory candidates are extracted deterministically from selected sessions or all sessions.
+- Memories are promoted with evidence, `content_hash` dedupe, and verification status.
+- Retrieval uses FTS + importance + confidence + recency ranking.
 - `schema_migrations`: `001`–`007`.
 
 ### Dashboard
 
-Dashboard Next.js (`dashboard/`) menampilkan analytics usage dan memori project:
+The Next.js dashboard (`dashboard/`) displays usage analytics and project memory:
 
-- Filter periode: Today, 7 hari, 30 hari, rentang custom, All Time.
-- Kartu ringkasan: request, input/output token, reasoning, cache read/write, total cost.
-- Grafik tren harian, tabel model teratas, tabel project teratas.
-- API: `/api/overview` (analytics) dan `/api/health`.
-- **UI Memori**: `/memories` — daftar memori dengan filter project, kategori, status, confidence, pencarian, dan pagination. Detail menampilkan konten lengkap, metadata verifikasi, dan daftar sumber evidence.
-- API memori: `GET /api/memories` (list + filter) dan `GET /api/memories/[id]` (detail + sumber).
-- Link "Memori" ditambahkan ke header halaman Overview.
+- Period filters: Today, 7 days, 30 days, custom range, All Time.
+- Summary cards: requests, input/output tokens, reasoning, cache read/write, total cost.
+- Daily trend chart, top models table, top projects table.
+- API: `/api/overview` (analytics) and `/api/health`.
+- **Memory UI**: `/memories` — memory list with project, category, status, confidence filters, search, and pagination. Detail view shows full content, verification metadata, and the list of evidence sources.
+- Memory API: `GET /api/memories` (list + filters) and `GET /api/memories/[id]` (detail + sources).
+- A "Memory" link is added to the Overview page header.
 
-Status build terakhir: `npm run lint` bersih dan `npm run build` sukses. Route `/` dan `/memories` statis; API dinamis.
+Last build status: `npm run lint` clean and `npm run build` succeeded. Routes `/` and `/memories` are static; the APIs are dynamic.
 
 ---
 
-## 5. Perintah
+## 5. Commands
 
-Semua perintah dijalankan dari root repo ini.
+All commands are run from the root of this repository.
 
-### Sync dan arsip
+### Sync and archive
 
 ```powershell
 npm run sync
@@ -138,23 +138,23 @@ npm run rearchive:user -- --all --only-missing
 npm run rearchive:user -- --session <session-id> --force
 ```
 
-### Ekstraksi kandidat (read-only)
+### Candidate extraction (read-only)
 
 ```powershell
-# satu sesi
+# single session
 npm run memory:candidates -- --session <session-id>
 
-# seluruh sesi yang belum punya file kandidat
+# every session that has no candidate file yet
 npm run memory:candidates -- --all --only-missing --quiet
 
-# filter satu project / batasi jumlah sesi
+# filter one project / limit the number of sessions
 npm run memory:candidates -- --all --project "<project-directory>"
 npm run memory:candidates -- --all --only-missing --limit 10
 ```
 
-Output: `logs/memory-candidates/<session-id>.json` + ringkasan `_index.json`. Tidak ada insert DB. Opsi `--all`: `--project`, `--only-missing`, `--limit`, `--quiet`.
+Output: `logs/memory-candidates/<session-id>.json` + an `_index.json` summary. No DB insert. `--all` options: `--project`, `--only-missing`, `--limit`, `--quiet`.
 
-### Promosi kandidat
+### Candidate promotion
 
 Dry-run (default):
 
@@ -167,11 +167,11 @@ Apply:
 ```powershell
 npm run memory:promote -- --file logs/memory-candidates --ids cand_aaa,cand_bbb --category issue --min-confidence 0.65 --apply
 
-# batch kandidat sinyal tinggi
+# high-signal candidate batch
 npm run memory:promote -- --file logs/memory-candidates --min-confidence 0.55 --apply --quiet
 ```
 
-Opsi penting:
+Key options:
 
 - `--file <json|directory>`
 - `--ids <id,id>`
@@ -179,16 +179,16 @@ Opsi penting:
 - `--min-confidence <0-1>`
 - `--limit <n>`
 - `--apply`
-- `--refresh-titles` (update judul memori duplikat)
-- `--test-rollback` (insert lalu rollback, untuk validasi SQL)
-- `--supersedes <id>` (tandai memori lama sebagai `superseded`)
-- `--quiet` (ringkasan saja, tanpa output per kandidat)
+- `--refresh-titles` (update duplicate memory titles)
+- `--test-rollback` (insert then roll back, to validate SQL)
+- `--supersedes <id>` (mark the old memory as `superseded`)
+- `--quiet` (summary only, no per-candidate output)
 
-Perilaku:
+Behavior:
 
-- Dedupe via `content_hash`; duplikat tidak menambah baris.
-- Evidence yang tidak ditemukan di arsip dilewati.
-- Kandidat dengan secret pattern ditolak.
+- Dedupe via `content_hash`; duplicates do not add rows.
+- Evidence that cannot be found in the archive is skipped.
+- Candidates with secret patterns are rejected.
 - `user` → `source_role=origin`; assistant/tool → `supporting`.
 
 ### Retrieval
@@ -199,9 +199,9 @@ npm run memory:search -- --query "upload validation" --category issue --json
 "authentication error" | node src/memory/searchMemories.js --stdin --project auto
 ```
 
-Opsi penting:
+Key options:
 
-- `--project <id|directory|auto>` (`auto` = cocokkan `process.cwd()`)
+- `--project <id|directory|auto>` (`auto` = match `process.cwd()`)
 - `--category <a,b>`
 - `--limit <n>` (default 8)
 - `--token-budget <n>` (default 1200)
@@ -216,42 +216,42 @@ Opsi penting:
 npm run memory:benchmark -- --project <project-id> --iterations 5
 ```
 
-Output: hit/miss, jumlah item, token bundle, token evidence, rasio, latency avg/p95.
+Output: hit/miss, item count, bundle tokens, evidence tokens, ratio, avg/p95 latency.
 
-### Redaksi secret
+### Secret redaction
 
 ```powershell
-# audit saja (dry-run)
+# audit only (dry-run)
 npm run memory:redact-secrets
 
-# bersihkan DB + file kandidat
+# clean DB + candidate files
 npm run memory:redact-secrets -- --apply
 
-# hanya salah satu
+# one target only
 npm run memory:redact-secrets -- --db
 npm run memory:redact-secrets -- --candidates
 ```
 
-Scrubber menangani header/query token, Bearer token, token umum, dan env key berpola `PREFIX_SECRET`. Nilai yang sudah `[REDACTED]` tidak diproses ulang.
+The scrubber handles header/query tokens, Bearer tokens, generic tokens, and env keys matching `PREFIX_SECRET`. Values already marked `[REDACTED]` are not processed again.
 
 ### Dashboard
 
-Dashboard Next.js dijalankan terpisah dari folder `dashboard/`:
+The Next.js dashboard runs separately from the `dashboard/` folder:
 
 ```powershell
 cd dashboard
 npm run dev      # development server (http://localhost:3000)
-npm run build    # produksi build
+npm run build    # production build
 npm run start    # production server
 npm run lint     # eslint
 ```
 
-Halaman yang tersedia:
+Available pages:
 
-- `/` — Overview analytics (KPI, tren harian, model, project).
-- `/memories` — Daftar memori project dengan filter dan detail.
-- `/api/memories` — List memori (query: `project`, `category`, `status`, `search`, `min-confidence`, `limit`, `offset`).
-- `/api/memories/[id]` — Detail memori + daftar sumber evidence.
+- `/` — Overview analytics (KPIs, daily trend, models, projects).
+- `/memories` — Project memory list with filters and detail.
+- `/api/memories` — Memory list (query: `project`, `category`, `status`, `search`, `min-confidence`, `limit`, `offset`).
+- `/api/memories/[id]` — Memory detail + evidence sources.
 
 ### Test
 
@@ -261,123 +261,123 @@ npm test
 
 ---
 
-## 6. Aturan ekstraksi dan promosi
+## 6. Extraction and promotion rules
 
-### Yang diambil
+### What is captured
 
-- Intent/issue dari pesan user.
-- Laporan assistant yang mengandung root cause, fix, completion, atau referensi file project.
-- Tool edit/write pada file di dalam direktori project.
-- Tool error yang punya konteks.
+- Intent/issues from user messages.
+- Assistant reports containing root cause, fix, completion, or project file references.
+- Tool edit/write on files inside the project directory.
+- Tool errors with context.
 
-### Yang dibuang
+### What is discarded
 
-- Narasi progres murni ("Mari saya cek…", "Saya akan…").
-- Output tool mentah tanpa kesimpulan.
-- File di luar direktori project (mis. temp OpenCode).
-- Kandidat tanpa evidence valid.
-- Kandidat dengan secret pattern.
+- Pure progress narration ("Let me check…", "I will…").
+- Raw tool output without a conclusion.
+- Files outside the project directory (e.g. OpenCode temp).
+- Candidates without valid evidence.
+- Candidates with secret patterns.
 
-### Verifikasi
+### Verification
 
-- `user_stated`: berasal dari user.
-- `tool_observed`: berasal dari tool.
-- `unverified`: klaim assistant. Confidence maksimum 0.65.
+- `user_stated`: comes from the user.
+- `tool_observed`: comes from a tool.
+- `unverified`: assistant claim. Maximum confidence 0.65.
 
 ---
 
-## 7. Ranking retrieval
+## 7. Retrieval ranking
 
-Untuk query:
+For a query:
 
 ```text
 score = 0.55 * fts + 0.20 * (importance / 5) + 0.15 * confidence + 0.10 * recency
 ```
 
-Tanpa query (mode recent):
+Without a query (recent mode):
 
 ```text
 score = 0.45 * (importance / 5) + 0.30 * confidence + 0.25 * recency
 ```
 
-- `fts` = `ts_rank_cd` yang dinormalisasi (×4, cap 1).
-- `recency` = `exp(-umur_hari / 90)`.
-- FTS memakai `plainto_tsquery('simple', ...)`.
-- Fallback ILIKE dijalankan untuk path/hyphen yang tidak terpecah tokenizer FTS.
+- `fts` = normalized `ts_rank_cd` (×4, capped at 1).
+- `recency` = `exp(-age_days / 90)`.
+- FTS uses `plainto_tsquery('simple', ...)`.
+- ILIKE fallback runs for paths/hyphens that the FTS tokenizer does not split.
 
 Token budget:
 
-- Estimasi kasar `4 karakter ≈ 1 token`.
-- Item dipotong (`...`) jika melebihi sisa budget.
-- Item berikutnya dihentikan jika sisa budget ≤ 20 token.
+- Rough estimate: `4 characters ≈ 1 token`.
+- An item is truncated (`...`) if it exceeds the remaining budget.
+- Further items are stopped when the remaining budget is ≤ 20 tokens.
 
 ---
 
 ## 8. Benchmark
 
-Hasil benchmark bersifat lokal dan **tidak disimpan di repo**. Format output:
+Benchmark results are local and **not stored in the repository**. Output format:
 
-| Query | Hit | Item | Bundle token | Evidence token | Rasio | Avg ms | p95 ms |
+| Query | Hit | Items | Bundle tokens | Evidence tokens | Ratio | Avg ms | p95 ms |
 |---|---|---|---|---|---|---|---|
 | `<query>` | yes/no | … | … | … | …x | … | … |
 
-Catatan:
+Notes:
 
-- **Evidence token** = ukuran pesan arsip yang tertaut ke memori hasil retrieval.
-- Rasio menunjukkan potensi pemadatan konteks, **bukan** klaim penghematan billing.
-- Latency lokal PostgreSQL; angka berubah tergantung cache dan beban.
+- **Evidence tokens** = the size of archive messages linked to the retrieved memories.
+- The ratio shows potential context compaction, **not** a billing savings claim.
+- Local PostgreSQL latency; numbers vary with cache and load.
 
 ---
 
-## 9. Integrasi OpenCode
+## 9. OpenCode integration
 
-Detail ada di [`docs/OPENCODE-INTEGRATION.md`](docs/OPENCODE-INTEGRATION.md).
+Details are in [`docs/OPENCODE-INTEGRATION.md`](docs/OPENCODE-INTEGRATION.md).
 
-Ringkas:
+Summary:
 
-- Agent memanggil `memory:search` sebelum mulai task.
-- Gunakan `--project auto` saat bekerja di direktori project.
-- Gunakan `--json` untuk integrasi tool/plugin.
-- Jangan mengubah config global OpenCode atau source project target.
+- The agent calls `memory:search` before starting a task.
+- Use `--project auto` when working inside a project directory.
+- Use `--json` for tool/plugin integration.
+- Do not modify the global OpenCode config or the target project's source.
 
 ---
 
 ## 10. Roadmap
 
-- [x] Perbaiki arsip teks user.
-- [x] Ekstraktor kandidat deterministik.
-- [x] Promosi kandidat + dedupe + sources.
+- [x] Fix user message archiving.
+- [x] Deterministic candidate extractor.
+- [x] Candidate promotion + dedupe + sources.
 - [x] Retrieval engine + ranking + token budget.
-- [x] Benchmark retrieval.
-- [x] Dokumentasi proyek.
-- [x] Rekonsiliasi `schema_migrations`.
-- [x] Superseding memori lama (`--supersedes <id>`).
-- [x] Ekstraksi seluruh sesi dengan mode batch.
-- [x] Promosi batch memori sinyal tinggi.
-- [x] Audit + redaksi secret berpola env.
-- [x] Audit plugin OpenCode v2.1.4 (CLI read-only dipilih, tidak install plugin).
-- [x] Perbaikan dashboard (lint, build, error handling).
-- [ ] Review/merge near-duplicate memori (dedupe masih `content_hash`).
-- [ ] Promosi kandidat `general` / implementation tanpa edit (opsional, perlu filter kualitas).
-- [ ] Retrieval otomatis per task di OpenCode (plugin/tool lokal).
-- [ ] Evaluasi presisi retrieval dengan query berlabel lebih banyak.
-- [ ] Test integration untuk extractor/promoter + API dashboard.
-- [ ] UI review/promote kandidat dan panel benchmark di dashboard.
+- [x] Retrieval benchmark.
+- [x] Project documentation.
+- [x] Reconcile `schema_migrations`.
+- [x] Supersede old memories (`--supersedes <id>`).
+- [x] Extract all sessions with batch mode.
+- [x] Batch promotion of high-signal memories.
+- [x] Audit + redact env-pattern secrets.
+- [x] Audit OpenCode plugin v2.1.4 (read-only CLI chosen, plugin not installed).
+- [x] Dashboard fixes (lint, build, error handling).
+- [ ] Review/merge near-duplicate memories (dedupe is still `content_hash`).
+- [ ] Promote `general` / implementation candidates without edits (optional, needs a quality filter).
+- [ ] Automatic per-task retrieval in OpenCode (local plugin/tool).
+- [ ] Evaluate retrieval precision with more labeled queries.
+- [ ] Integration tests for extractor/promoter + dashboard API.
+- [ ] Candidate review/promote UI and benchmark panel in the dashboard.
 
 ---
 
-## 11. Aturan update dokumentasi
+## 11. Documentation update rules
 
-Setiap penambahan atau perubahan wajib memperbarui:
+Every addition or change must update:
 
-1. **Perintah** jika ada script/flag baru.
-2. **Roadmap** jika step selesai atau berubah.
-3. **Update Log** dengan tanggal dan ringkasan perubahan.
-4. **Benchmark** jika ranking, FTS, atau token budget berubah.
+1. **Commands** if there is a new script/flag.
+2. **Roadmap** if a step is completed or changed.
+3. **Update Log** with the date and a summary of the change.
+4. **Benchmark** if ranking, FTS, or the token budget changes.
 
-Jangan menambahkan data asli ke dokumentasi: gunakan placeholder `<project-id>`, `<session-id>`, `<project-directory>`, dan `<query>`.
+Do not add real data to the documentation: use the placeholders `<project-id>`, `<session-id>`, `<project-directory>`, and `<query>`.
 
-Dokumen integrasi (`docs/OPENCODE-INTEGRATION.md`) juga harus diperbarui jika format output atau cara pemanggilan berubah.
+The integration document (`docs/OPENCODE-INTEGRATION.md`) must also be updated if the output format or invocation method changes.
 
 ---
 
@@ -385,43 +385,44 @@ Dokumen integrasi (`docs/OPENCODE-INTEGRATION.md`) juga harus diperbarui jika fo
 
 ### 2026-12-06
 
-- Menambah mode batch `--all`, `--only-missing`, `--project`, `--limit`, `--quiet` pada `src/memory/extractCandidates.js`; menulis `_index.json`.
-- Menjalankan ekstraksi untuk seluruh sesi.
-- Menambah `--quiet` dan ringkasan per kategori pada `src/memory/promoteCandidates.js`.
-- Menjalankan promosi batch kandidat sinyal tinggi.
-- Menambah modul `src/memory/redact.js`, `src/memory/redactSecrets.js`, dan `npm run memory:redact-secrets`.
-- Audit secret, redaksi memori + kandidat, lalu scan ulang sampai bersih.
-- Menambah unit test redaksi.
-- Menjalankan ulang benchmark retrieval.
-- Inisialisasi git repo dan push ke GitHub; `.env`, `logs/`, sample percakapan, dan dependency di-ignore.
-- Sanitasi dokumentasi: path, ID, session ID, isi memori, dan angka operasional diganti placeholder.
-- Rebuild riwayat git agar commit lama tidak lagi menjadi bagian dari branch.
+- Added batch modes `--all`, `--only-missing`, `--project`, `--limit`, `--quiet` to `src/memory/extractCandidates.js`; writes `_index.json`.
+- Ran extraction for all sessions.
+- Added `--quiet` and per-category summaries to `src/memory/promoteCandidates.js`.
+- Ran batch promotion of high-signal candidates.
+- Added `src/memory/redact.js`, `src/memory/redactSecrets.js`, and `npm run memory:redact-secrets`.
+- Audited secrets, redacted memories + candidates, then rescanned until clean.
+- Added redaction unit tests.
+- Re-ran the retrieval benchmark.
+- Initialized the git repository and pushed to GitHub; `.env`, `logs/`, conversation samples, and dependencies are ignored.
+- Sanitized documentation: paths, IDs, session IDs, memory contents, and operational counts replaced with placeholders.
+- Rebuilt git history so old commits are no longer part of the branch.
+- Moved the sanitized repository to a new GitHub repository and translated all Markdown documentation to English.
 
 ### 2026-12-04
 
-- Memperbaiki arsip pesan user: membaca `message.text`, bukan `message.content`.
-- Menambah `src/memory/extractCandidates.js` + `npm run memory:candidates`.
-- Menambah `src/memory/promoteCandidates.js` + `npm run memory:promote`.
-- Menambah `src/memory/searchMemories.js` + `npm run memory:search`.
-- Menambah `src/memory/benchmarkRetrieval.js` + `npm run memory:benchmark`.
-- Menambah unit test untuk token estimate, ranking, dan budget.
-- Memindahkan loading `.env` ke root repo agar CLI bisa dijalankan dari direktori project lain.
-- Menambah `PROJECT.md` dan `docs/OPENCODE-INTEGRATION.md`.
-- Memperbaiki error dashboard: `setState` sinkron di effect, tipe event `showPicker`, dan pembacaan waktu saat prerender.
-- Menambahkan `await connection()` pada route analytics agar tidak di-prerender.
-- Menyetel `turbopack.root` ke direktori dashboard.
-- Verifikasi dashboard: lint dan build sukses.
+- Fixed user message archiving: read `message.text`, not `message.content`.
+- Added `src/memory/extractCandidates.js` + `npm run memory:candidates`.
+- Added `src/memory/promoteCandidates.js` + `npm run memory:promote`.
+- Added `src/memory/searchMemories.js` + `npm run memory:search`.
+- Added `src/memory/benchmarkRetrieval.js` + `npm run memory:benchmark`.
+- Added unit tests for token estimate, ranking, and budget.
+- Moved `.env` loading to the repository root so the CLI can run from another project directory.
+- Added `PROJECT.md` and `docs/OPENCODE-INTEGRATION.md`.
+- Fixed dashboard errors: synchronous `setState` in an effect, the `showPicker` event type, and time reads during prerender.
+- Added `await connection()` to the analytics route so it is not prerendered.
+- Set `turbopack.root` to the dashboard directory.
+- Verified the dashboard: lint and build succeeded.
 
-### 2026-12-04 (lanjutan)
+### 2026-12-04 (continued)
 
-- Rekonsiliasi `schema_migrations`.
-- Implementasi `--supersedes <id>`: memori lama menjadi `superseded`, `valid_until` diisi, `metadata.superseded_by` merujuk ke ID baru, versi baru bertambah; diuji dengan `--test-rollback`.
-- Audit plugin OpenCode v2.1.4: perintah plugin tersedia tetapi mengubah global config; diputuskan tetap memakai CLI read-only.
-- Verifikasi akhir: unit test lulus, build dashboard sukses.
+- Reconciled `schema_migrations`.
+- Implemented `--supersedes <id>`: the old memory becomes `superseded`, `valid_until` is set, `metadata.superseded_by` points to the new ID, the new version is incremented; tested with `--test-rollback`.
+- Audited OpenCode plugin v2.1.4: plugin commands are available but modify the global config; decided to keep using the read-only CLI.
+- Final verification: unit tests passed, dashboard build succeeded.
 
-### 2026-12-04 (lanjutan 2)
+### 2026-12-04 (continued 2)
 
-- Menambah UI Memories di dashboard: daftar, filter, pagination, dan detail dengan sumber evidence.
-- Menambah API memori di dashboard.
-- Menambah link "Memori" ke header halaman Overview.
-- Build dan lint dashboard sukses.
+- Added the Memories UI to the dashboard: list, filters, pagination, and detail with evidence sources.
+- Added memory APIs to the dashboard.
+- Added a "Memory" link to the Overview page header.
+- Dashboard build and lint succeeded.
